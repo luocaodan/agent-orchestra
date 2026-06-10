@@ -1,0 +1,8 @@
+[core]
+	repositoryformatversion = 0
+	filemode = true
+	bare = false
+	logallrefupdates = true
+	worktree = /Users/jidong.luo/Projects/agent-orchestra/incident-war-room/target-app
+	ignorecase = true
+	precomposeunicode = true

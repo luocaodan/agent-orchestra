@@ -1,0 +1,13 @@
+{
+  "name": "agent-orchestra",
+  "version": "1.1.0",
+  "description": "Incident War Room — an agent-orchestration MVP on OpenAI Codex (codex exec), zero npm dependencies",
+  "type": "module",
+  "private": true,
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "demo": "node incident-war-room/run.js --replay",
+    "live": "node incident-war-room/run.js",
+    "seed": "node incident-war-room/seed.js"
+  }
+}

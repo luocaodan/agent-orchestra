@@ -1,0 +1,68 @@
+{"type":"run_meta","t":0,"title":"INC-4271 War Room","subtitle":"Checkout latency spike · sev-2 · ap-southeast-1","mode":"REPLAY","accent":"#ff5f56"}
+{"type":"log","t":0.1,"text":"Run started. Spinning up incident command…"}
+{"type":"phase","t":0.2,"name":"Triage","detail":"Establishing command and scope"}
+{"type":"agent","t":0.3,"id":"cmdr","name":"Commander","role":"Incident commander","emoji":"🎖️","group":"command"}
+{"type":"agent","t":0.4,"id":"scribe","name":"Scribe","role":"Timeline & comms","emoji":"📋","group":"command"}
+{"type":"status","t":0.5,"id":"cmdr","status":"thinking","detail":"reading pager context"}
+{"type":"msg","t":0.6,"id":"cmdr","kind":"thought","text":"P99 checkout latency jumped from 240ms to 3.1s at 14:02 UTC. Error budget burning fast. I need metrics, deploys, and dependency health — in parallel."}
+{"type":"agent","t":0.8,"id":"metrics","name":"Metrics Hound","role":"Telemetry analysis","emoji":"📈","group":"specialists"}
+{"type":"agent","t":0.9,"id":"deploys","name":"Deploy Tracer","role":"Release forensics","emoji":"🚀","group":"specialists"}
+{"type":"agent","t":1.0,"id":"dbexpert","name":"DB Whisperer","role":"Datastore deep-dives","emoji":"🗄️","group":"specialists"}
+{"type":"edge","t":1.1,"from":"cmdr","to":"metrics","label":"investigate latency","kind":"flow"}
+{"type":"edge","t":1.2,"from":"cmdr","to":"deploys","label":"audit releases","kind":"flow"}
+{"type":"edge","t":1.3,"from":"cmdr","to":"dbexpert","label":"check datastores","kind":"flow"}
+{"type":"status","t":1.4,"id":"metrics","status":"tool","detail":"querying prometheus"}
+{"type":"msg","t":1.5,"id":"metrics","kind":"tool_call","text":"query(p99_latency{service=\"checkout\"}[30m])","meta":{"tool":"prometheus"}}
+{"type":"msg","t":1.7,"id":"metrics","kind":"tool_result","text":"14:00 p99=242ms ok\n14:02 p99=3104ms SPIKE\n14:04 p99=3322ms sustained\n14:06 p99=3298ms sustained\nupstream payment-gw p99 unchanged (180ms)\ncart-service p99 unchanged (95ms)","meta":{"tool":"prometheus"}}
+{"type":"status","t":1.8,"id":"deploys","status":"tool","detail":"diffing release manifests"}
+{"type":"msg","t":1.9,"id":"deploys","kind":"tool_call","text":"list_deploys(service=checkout, window=2h)","meta":{"tool":"argocd"}}
+{"type":"msg","t":2.0,"id":"deploys","kind":"tool_result","text":"13:58 checkout v2.41.0 → v2.42.0 (canary 100% @ 14:01)\nchangelog: new inventory pre-check on add-to-cart\nno other services deployed in window","meta":{"tool":"argocd"}}
+{"type":"log","t":2.1,"text":"Deploy Tracer found a deploy 4 minutes before the spike — suspicious."}
+{"type":"phase","t":2.2,"name":"Hypotheses","detail":"Specialists posting claims"}
+{"type":"artifact","t":2.3,"id":"ev1","kind":"evidence","title":"Latency spike at 14:02 UTC","body":"P99 jumped **13x** in one scrape interval. Upstreams `payment-gw` and `cart-service` flat — fault is local to checkout.","status":"","refs":["S1"]}
+{"type":"artifact","t":2.4,"id":"ev2","kind":"evidence","title":"Deploy v2.42.0 at 13:58","body":"Canary hit 100% at 14:01, *one minute* before the spike. Changelog adds an inventory pre-check call.","refs":["S2"]}
+{"type":"artifact","t":2.5,"id":"c1","kind":"claim","title":"v2.42.0 inventory pre-check causes the latency","body":"Timing correlation is near-perfect: rollout completed 14:01, spike at 14:02.","status":"pending","refs":["S1","S2"]}
+{"type":"status","t":2.6,"id":"dbexpert","status":"thinking","detail":"inspecting pg_stat_activity"}
+{"type":"msg","t":2.7,"id":"dbexpert","kind":"thought","text":"If the new pre-check hits inventory-db synchronously, I'd expect connection pool pressure there. Checking pool saturation and lock waits."}
+{"type":"msg","t":2.8,"id":"dbexpert","kind":"tool_call","text":"pg_stat(db=inventory, view=pool+locks)","meta":{"tool":"pgmetrics"}}
+{"type":"msg","t":2.9,"id":"dbexpert","kind":"tool_result","text":"pool: 200/200 connections in use (was 40/200 at 13:55)\nwaiters: 1,847 queued\ntop query: SELECT stock FROM inventory WHERE sku=$1 FOR UPDATE\nlock mode: row exclusive, avg wait 2.9s","meta":{"tool":"pgmetrics"}}
+{"type":"artifact","t":3.0,"id":"ev3","kind":"evidence","title":"inventory-db pool saturated","body":"Pool went `40/200 → 200/200` right at rollout. Queued waiters average **2.9s** — matches the user-facing latency almost exactly.","refs":["S3"]}
+{"type":"artifact","t":3.1,"id":"c2","kind":"claim","title":"Row-level locks from FOR UPDATE are the bottleneck","body":"The pre-check uses `SELECT … FOR UPDATE`, serializing hot SKUs.","status":"pending","refs":["S3"]}
+{"type":"artifact","t":3.2,"id":"c3","kind":"claim","title":"AZ network degradation in ap-southeast-1a","body":"Cloud status page shows elevated packet loss notice for the region.","status":"pending","refs":["S4"]}
+{"type":"status","t":3.3,"id":"metrics","status":"waiting","detail":"awaiting cross-exam"}
+{"type":"phase","t":3.4,"name":"Cross-examination","detail":"Stress-testing every claim"}
+{"type":"log","t":3.5,"text":"Cross-examination begins — Commander challenges the network theory."}
+{"type":"edge","t":3.6,"from":"cmdr","to":"dbexpert","label":"prove lock theory","kind":"question"}
+{"type":"msg","t":3.7,"id":"cmdr","kind":"question","text":"If this were AZ packet loss, why are payment-gw and cart-service latencies flat? They share the same AZs. Show me retransmit counters or drop the network claim.","meta":{"to":"metrics"}}
+{"type":"status","t":3.8,"id":"metrics","status":"tool","detail":"checking tcp retransmits"}
+{"type":"msg","t":3.9,"id":"metrics","kind":"tool_call","text":"query(node_tcp_retrans{az=~\"ap-southeast-1.\"}[1h])","meta":{"tool":"prometheus"}}
+{"type":"msg","t":4.0,"id":"metrics","kind":"tool_result","text":"retransmit rate: 0.02% across all AZs, flat for 6h\nno packet loss signature anywhere in the window","meta":{"tool":"prometheus"}}
+{"type":"msg","t":4.1,"id":"metrics","kind":"answer","text":"Confirmed: retransmits are flat at 0.02% across every AZ for six hours. The status-page notice is for a different region pair. The network claim doesn't survive contact with the data.","meta":{"to":"cmdr"}}
+{"type":"edge","t":4.2,"from":"metrics","to":"cmdr","label":"retrans flat","kind":"evidence"}
+{"type":"artifact","t":4.3,"id":"c3","kind":"claim","title":"AZ network degradation in ap-southeast-1a","body":"**Killed:** TCP retransmits flat at 0.02% across all AZs for 6h; status notice applied to a different region. No network signature.","status":"killed","refs":["S4","S5"]}
+{"type":"log","t":4.4,"text":"Network theory killed. Two claims remain."}
+{"type":"msg","t":4.5,"id":"dbexpert","kind":"question","text":"Deploy Tracer — did v2.42.0 wrap the pre-check in a transaction, or is FOR UPDATE held across the payment call? The lock hold time matters more than the lock itself.","meta":{"to":"deploys"}}
+{"type":"edge","t":4.6,"from":"dbexpert","to":"deploys","label":"lock scope?","kind":"question"}
+{"type":"status","t":4.7,"id":"deploys","status":"tool","detail":"reading diff v2.42.0"}
+{"type":"msg","t":4.8,"id":"deploys","kind":"tool_call","text":"git_diff(v2.41.0..v2.42.0, path=checkout/inventory)","meta":{"tool":"git"}}
+{"type":"msg","t":4.9,"id":"deploys","kind":"tool_result","text":"+ tx := db.Begin()\n+ stock := tx.Query(\"SELECT stock FROM inventory WHERE sku=$1 FOR UPDATE\")\n+ resp := paymentClient.Authorize(ctx, order)  // ← inside tx!\n+ tx.Commit()\nreview: approved by 1 reviewer, no perf test run","meta":{"tool":"git"}}
+{"type":"msg","t":5.0,"id":"deploys","kind":"answer","text":"Worse than feared: the row lock is held ACROSS the synchronous payment authorize call (~180ms p50). Every hot SKU serializes all its buyers behind one payment round-trip each.","meta":{"to":"dbexpert"}}
+{"type":"edge","t":5.1,"from":"deploys","to":"dbexpert","label":"lock spans payment call","kind":"evidence"}
+{"type":"msg","t":5.2,"id":"dbexpert","kind":"finding","text":"Root cause confirmed.\nThe v2.42.0 pre-check holds a row-exclusive lock on inventory rows for the full duration of payment authorization. Hot SKUs form convoys; pool exhausts; everything behind it queues. 2.9s avg lock wait == observed p99."}
+{"type":"artifact","t":5.3,"id":"c1","kind":"claim","title":"v2.42.0 inventory pre-check causes the latency","body":"**Verified:** lock held across payment authorize confirmed in diff; timing and lock-wait magnitudes match independently.","status":"verified","refs":["S1","S2","S6"]}
+{"type":"artifact","t":5.4,"id":"c2","kind":"claim","title":"Row-level locks from FOR UPDATE are the bottleneck","body":"**Verified:** `FOR UPDATE` held across a ~180ms external call serializes hot SKUs; pool saturation is the propagation mechanism.","status":"verified","refs":["S3","S6"]}
+{"type":"status","t":5.5,"id":"dbexpert","status":"done","detail":"root cause filed"}
+{"type":"status","t":5.6,"id":"deploys","status":"done","detail":"diff evidence filed"}
+{"type":"status","t":5.7,"id":"metrics","status":"done","detail":"telemetry corroborated"}
+{"type":"phase","t":5.8,"name":"Resolution","detail":"Writing the postmortem"}
+{"type":"status","t":5.9,"id":"scribe","status":"thinking","detail":"drafting postmortem"}
+{"type":"msg","t":6.0,"id":"scribe","kind":"draft","text":"INC-4271 postmortem v1 — root cause: v2.42.0 holds inventory row locks across payment authorization. Mitigation: rollback executed 14:31. Fix: move pre-check outside transaction, add lock-hold-time SLO.","meta":{"final":false}}
+{"type":"edge","t":6.1,"from":"scribe","to":"cmdr","label":"postmortem draft","kind":"flow"}
+{"type":"msg","t":6.2,"id":"cmdr","kind":"thought","text":"Draft looks right. Approving rollback as permanent mitigation until the lock-scope fix ships behind a perf gate."}
+{"type":"artifact","t":6.3,"id":"pm1","kind":"postmortem","title":"INC-4271 — Checkout latency spike","body":"## Root cause\nDeploy **v2.42.0** introduced an inventory pre-check that holds a `FOR UPDATE` row lock *across* the synchronous payment authorize call [S6].\n\n## Impact\n- 29 minutes of degraded checkout, p99 3.1s [S1]\n- ~4.2% of checkouts abandoned\n\n## What worked\n1. Canary metrics fired within 60s\n2. Cross-examination killed a false network lead early [S5]\n\n---\n### Action items\n- Move pre-check outside the transaction\n- Add `lock_hold_ms` SLO + perf gate to CI","status":"final","refs":["S1","S3","S5","S6"]}
+{"type":"artifact","t":6.4,"id":"art1","kind":"article","title":"Status page update (customer-facing)","body":"**Resolved** — Between 14:02 and 14:31 UTC, checkout requests in one region experienced elevated latency. The cause was a code change that has been rolled back. No payment data was affected.","refs":["S2"]}
+{"type":"status","t":6.5,"id":"scribe","status":"done","detail":"postmortem published"}
+{"type":"status","t":6.6,"id":"cmdr","status":"done","detail":"incident closed"}
+{"type":"log","t":6.7,"text":"All agents done. Rendering verdict…"}
+{"type":"verdict","t":6.8,"title":"Deploy v2.42.0 locked checkout behind payments","body":"## The chain\n`FOR UPDATE` on hot SKUs → lock held across a **180ms** payment call [S6] → convoys on popular items → pool exhaustion at `200/200` [S3] → p99 **3.1s** [S1].\n\nTwo claims verified, one killed under cross-examination [S5]. Rollback restored p99 to 244ms at 14:31.","confidence":0.93}
+{"type":"done","t":7.0,"summary":"Root cause verified with 93% confidence · 2 claims verified · 1 killed · rollback complete"}

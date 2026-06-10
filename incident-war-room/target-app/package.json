@@ -1,0 +1,7 @@
+{
+  "name": "shoply-checkout-service",
+  "version": "0.4.2",
+  "type": "module",
+  "private": true,
+  "description": "Cart checkout: payments, order persistence, inventory reservation"
+}

@@ -1,0 +1,8 @@
+# Deploy pipeline for checkout-service (main -> prod)
+service: checkout-service
+pipeline: shoply/deploy
+strategy: rolling
+replicas: 6
+healthcheck: /healthz
+rollback_window_minutes: 30
+notify: "#deploys"
